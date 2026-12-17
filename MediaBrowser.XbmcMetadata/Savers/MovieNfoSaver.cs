@@ -81,12 +81,22 @@ namespace MediaBrowser.XbmcMetadata.Savers
             }
 
             // Check parent for null to avoid running this against things like video backdrops
-            if (item is Video video && item is not Episode && !video.ExtraType.HasValue)
+            if (item is Video video && item is not Episode && !video.ExtraType.HasValue && !IsAdditionalPart(video))
             {
                 return updateType >= MinimumUpdateType;
             }
 
             return false;
+        }
+
+        private bool IsAdditionalPart(Video video)
+        {
+            if (video.OwnerId.IsEmpty() || LibraryManager.GetItemById(video.OwnerId) is not Video owner)
+            {
+                return false;
+            }
+
+            return owner.AdditionalParts.Contains(video.Path);
         }
 
         /// <inheritdoc />
