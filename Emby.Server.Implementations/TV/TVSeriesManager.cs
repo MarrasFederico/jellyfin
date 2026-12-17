@@ -220,6 +220,17 @@ namespace Emby.Server.Implementations.TV
                         sortedEpisodes = sortedEpisodes.Where(episode => _userDataManager.GetUserData(user, episode) is not { Played: true });
                     }
 
+                    if (includePlayed && lastWatchedEpisode is not null)
+                    {
+                        var anchorPlayedDate = GetMostRecentlyPlayedVersion(lastWatchedEpisode, user).LastPlayedDate;
+                        if (anchorPlayedDate is not null)
+                        {
+                            sortedEpisodes = sortedEpisodes.Where(episode => episode.ParentIndexNumber != 0
+                                || _userDataManager.GetUserData(user, episode)?.LastPlayedDate is not DateTime specialPlayedDate
+                                || specialPlayedDate <= anchorPlayedDate);
+                        }
+                    }
+
                     nextEpisode = sortedEpisodes.FirstOrDefault();
                 }
             }
