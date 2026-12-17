@@ -10,6 +10,7 @@ using Jellyfin.Extensions.Json;
 using MediaBrowser.Model.Dlna;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.MediaInfo;
 using MediaBrowser.Model.Session;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -441,6 +442,33 @@ namespace Jellyfin.Model.Tests
             var query = System.Web.HttpUtility.ParseQueryString(queryString ?? string.Empty);
             Assert.Null(query["SubtitleStreamIndex"]);
             Assert.Null(query["SubtitleMethod"]);
+        }
+
+        [Theory]
+        [InlineData(AudioIndexSource.Default)]
+        [InlineData(AudioIndexSource.Default | AudioIndexSource.Language)]
+        public async Task BuildVideoItemWithoutDefaultFlaggedAudioChecksSelectedAudioCodec(AudioIndexSource defaultAudioIndexSource)
+        {
+            var options = await GetMediaOptions("Chrome", "mp4-h264-ac3-srt-2600k");
+            options.MediaSources[0].DefaultAudioIndexSource = defaultAudioIndexSource;
+            foreach (var stream in options.MediaSources[0].MediaStreams.Where(stream => stream.Type == MediaStreamType.Audio))
+            {
+                stream.IsDefault = false;
+            }
+
+            BuildVideoItemSimpleTest(options, PlayMethod.Transcode, TranscodeReason.AudioCodecNotSupported, "DirectStream", "HLS.mp4");
+        }
+
+        [Fact]
+        public async Task BuildVideoItemWithoutAudioStreamStillDirectPlays()
+        {
+            var options = await GetMediaOptions("Chrome", "mp4-h264-aac-vtt-2600k");
+            var mediaSource = options.MediaSources[0];
+            mediaSource.MediaStreams = mediaSource.MediaStreams.Where(stream => stream.Type != MediaStreamType.Audio).ToArray();
+            mediaSource.DefaultAudioStreamIndex = null;
+            mediaSource.DefaultAudioIndexSource = AudioIndexSource.Default;
+
+            BuildVideoItemSimpleTest(options, PlayMethod.DirectPlay, 0, "DirectStream", string.Empty);
         }
 
         private StreamInfo? BuildVideoItemSimpleTest(MediaOptions options, PlayMethod? playMethod, TranscodeReason why, string transcodeMode, string transcodeProtocol)
