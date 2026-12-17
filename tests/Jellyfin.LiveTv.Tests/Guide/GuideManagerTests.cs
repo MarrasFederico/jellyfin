@@ -1,6 +1,10 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Net;
+using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Data.Enums;
 using Jellyfin.LiveTv.Guide;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Net;
@@ -24,6 +28,7 @@ public sealed class GuideManagerTests : IDisposable
     private readonly ILibraryManager? _previousLibraryManager = BaseItem.LibraryManager;
     private readonly Mock<ILibraryManager> _libraryManager = new();
     private readonly Mock<ISchedulesDirectService> _schedulesDirect = new();
+    private readonly Mock<IItemRepository> _itemRepo = new();
 
     public GuideManagerTests()
     {
@@ -71,6 +76,45 @@ public sealed class GuideManagerTests : IDisposable
         Assert.Empty(program.ImageInfos);
     }
 
+    [Fact]
+    public void CleanDatabase_StaleItems_DeletedInOneUnsafeBatchWithoutDeleteItem()
+    {
+        var kept = Guid.NewGuid();
+        var staleFirst = Guid.NewGuid();
+        var staleSecond = Guid.NewGuid();
+        var batches = SetupStoredPrograms(staleFirst, kept, staleSecond);
+
+        CreateGuideManager().CleanDatabase([kept], [BaseItemKind.LiveTvProgram], new Progress<double>(), CancellationToken.None);
+
+        Assert.Equal(new[] { staleFirst, staleSecond }, Assert.Single(batches));
+        _libraryManager.Verify(l => l.DeleteItem(It.IsAny<BaseItem>(), It.IsAny<DeleteOptions>(), It.IsAny<bool>()), Times.Never);
+    }
+
+    [Fact]
+    public void CleanDatabase_ManyStaleItems_DeletedInChunksOf500()
+    {
+        var stored = Enumerable.Range(0, 1200).Select(_ => Guid.NewGuid()).ToArray();
+        var batches = SetupStoredPrograms(stored);
+
+        CreateGuideManager().CleanDatabase([], [BaseItemKind.LiveTvProgram], new Progress<double>(), CancellationToken.None);
+
+        Assert.Equal(new[] { 500, 500, 200 }, batches.Select(b => b.Length));
+        Assert.Equal(stored, batches.SelectMany(b => b));
+        _libraryManager.Verify(l => l.DeleteItem(It.IsAny<BaseItem>(), It.IsAny<DeleteOptions>(), It.IsAny<bool>()), Times.Never);
+    }
+
+    [Fact]
+    public void CleanDatabase_NothingStale_DeletesNothing()
+    {
+        var stored = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        var batches = SetupStoredPrograms(stored);
+
+        CreateGuideManager().CleanDatabase(stored, [BaseItemKind.LiveTvProgram], new Progress<double>(), CancellationToken.None);
+
+        Assert.Empty(batches);
+        _libraryManager.Verify(l => l.DeleteItem(It.IsAny<BaseItem>(), It.IsAny<DeleteOptions>(), It.IsAny<bool>()), Times.Never);
+    }
+
     private static LiveTvProgram CreateProgram()
         => new()
         {
@@ -80,12 +124,29 @@ public sealed class GuideManagerTests : IDisposable
             ImageInfos = [new ItemImageInfo { Path = ImageUrl, Type = ImageType.Primary }]
         };
 
+    /// <summary>
+    /// Makes the repository list <paramref name="storedIds"/> and records the ids of every
+    /// <see cref="ILibraryManager.DeleteItemsUnsafeFast"/> call.
+    /// </summary>
+    private List<Guid[]> SetupStoredPrograms(params Guid[] storedIds)
+    {
+        var batches = new List<Guid[]>();
+
+        _itemRepo.Setup(r => r.GetItemIdsList(It.IsAny<InternalItemsQuery>())).Returns(storedIds);
+        _libraryManager.Setup(l => l.GetItemById(It.IsAny<Guid>()))
+            .Returns<Guid>(id => new LiveTvProgram { Id = id });
+        _libraryManager.Setup(l => l.DeleteItemsUnsafeFast(It.IsAny<IReadOnlyCollection<BaseItem>>(), It.IsAny<bool>()))
+            .Callback<IReadOnlyCollection<BaseItem>, bool>((items, _) => batches.Add(items.Select(i => i.Id).ToArray()));
+
+        return batches;
+    }
+
     private GuideManager CreateGuideManager()
         => new(
             NullLogger<GuideManager>.Instance,
             Mock.Of<IConfigurationManager>(),
             Mock.Of<IFileSystem>(),
-            Mock.Of<IItemRepository>(),
+            _itemRepo.Object,
             _libraryManager.Object,
             Mock.Of<ILiveTvManager>(),
             Mock.Of<ITunerHostManager>(),

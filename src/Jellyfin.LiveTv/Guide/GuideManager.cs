@@ -27,6 +27,7 @@ namespace Jellyfin.LiveTv.Guide;
 public class GuideManager : IGuideManager
 {
     private const int MaxGuideDays = 14;
+    private const int DeleteBatchSize = 500;
     private const string EtagKey = "ProgramEtag";
     private const string ExternalServiceTag = "ExternalServiceId";
 
@@ -343,7 +344,7 @@ public class GuideManager : IGuideManager
         return (channels, programIds, hasErrors);
     }
 
-    private void CleanDatabase(Guid[] currentIdList, BaseItemKind[] validTypes, IProgress<double> progress, CancellationToken cancellationToken)
+    internal void CleanDatabase(Guid[] currentIdList, BaseItemKind[] validTypes, IProgress<double> progress, CancellationToken cancellationToken)
     {
         var list = _itemRepo.GetItemIdsList(new InternalItemsQuery
         {
@@ -351,7 +352,8 @@ public class GuideManager : IGuideManager
             DtoOptions = new DtoOptions(false)
         });
 
-        var numComplete = 0;
+        var currentIds = currentIdList.ToHashSet();
+        var staleIds = new List<Guid>();
 
         foreach (var itemId in list)
         {
@@ -363,25 +365,39 @@ public class GuideManager : IGuideManager
                 continue;
             }
 
-            if (!currentIdList.Contains(itemId))
+            if (!currentIds.Contains(itemId))
             {
-                var item = _libraryManager.GetItemById(itemId);
+                staleIds.Add(itemId);
+            }
+        }
 
-                if (item is not null)
-                {
-                    _libraryManager.DeleteItem(
-                        item,
-                        new DeleteOptions
-                        {
-                            DeleteFileLocation = false,
-                            DeleteFromExternalProvider = false
-                        },
-                        false);
-                }
+        var numComplete = 0;
+
+        foreach (var chunk in staleIds.Chunk(DeleteBatchSize))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var items = chunk
+                .Select(itemId => _libraryManager.GetItemById(itemId))
+                .OfType<BaseItem>()
+                .ToArray();
+
+            var parents = items
+                .Select(item => item.GetOwner() ?? item.GetParent())
+                .OfType<Folder>()
+                .Distinct()
+                .ToArray();
+
+            _libraryManager.DeleteItemsUnsafeFast(items);
+
+            foreach (var parent in parents)
+            {
+                parent.Children = null;
+                parent.UserData = null;
             }
 
-            numComplete++;
-            double percent = numComplete / (double)list.Count;
+            numComplete += chunk.Length;
+            double percent = numComplete / (double)staleIds.Count;
 
             progress.Report(100 * percent);
         }
