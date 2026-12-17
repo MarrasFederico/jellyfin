@@ -270,11 +270,7 @@ public class ItemPersistenceService : IItemPersistenceService
         var winners = detached.Concat(existing)
             .GroupBy(e => e.UserId)
             .Select(g => (
-                Winner: g
-                    .OrderByDescending(e => e.LastPlayedDate)
-                    .ThenByDescending(e => e.PlayCount)
-                    .ThenByDescending(e => e.PlaybackPositionTicks)
-                    .First(),
+                Winner: PickUserDataWinner(g),
                 Keys: userKeys.Union(g.Select(e => e.CustomDataKey)).ToList()))
             .ToList();
 
@@ -309,6 +305,13 @@ public class ItemPersistenceService : IItemPersistenceService
 
         await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    private static UserData PickUserDataWinner(IEnumerable<UserData> rows)
+        => rows
+            .OrderByDescending(e => e.LastPlayedDate)
+            .ThenByDescending(e => e.PlayCount)
+            .ThenByDescending(e => e.PlaybackPositionTicks)
+            .First();
 
     private void UpdateOrInsertItems(IReadOnlyList<BaseItemDto> items, CancellationToken cancellationToken)
     {
@@ -779,6 +782,7 @@ public class ItemPersistenceService : IItemPersistenceService
                                 orphanedItems.Count,
                                 video.Name,
                                 video.Id);
+                            MoveUserDataToPrimary(context, orphanedItems.Select(e => e.Id).ToList(), video.Id);
                             context.BaseItems.RemoveRange(orphanedItems);
                         }
                     }
@@ -788,6 +792,29 @@ public class ItemPersistenceService : IItemPersistenceService
 
         context.SaveChanges();
         transaction.Commit();
+    }
+
+    private static void MoveUserDataToPrimary(JellyfinDbContext context, List<Guid> orphanIds, Guid primaryId)
+    {
+        var rows = context.UserData
+            .AsNoTracking()
+            .Where(e => e.ItemId == primaryId || orphanIds.Contains(e.ItemId))
+            .ToList();
+
+        foreach (var group in rows.GroupBy(e => e.UserId))
+        {
+            var winner = PickUserDataWinner(group);
+            foreach (var loserId in group.Select(e => e.ItemId).Where(id => !id.Equals(winner.ItemId)).Distinct())
+            {
+                context.UserData
+                    .Where(e => e.ItemId == loserId && e.UserId == group.Key)
+                    .ExecuteDelete();
+            }
+        }
+
+        context.UserData
+            .Where(e => orphanIds.Contains(e.ItemId))
+            .ExecuteUpdate(e => e.SetProperty(f => f.ItemId, primaryId));
     }
 
     private static List<(ItemValueType MagicNumber, string Value)> GetItemValuesToSave(BaseItemDto item, List<string> inheritedTags)

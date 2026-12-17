@@ -14,6 +14,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
 using DbLinkedChildType = Jellyfin.Database.Implementations.Entities.LinkedChildType;
+using DbUser = Jellyfin.Database.Implementations.Entities.User;
+using DbUserData = Jellyfin.Database.Implementations.Entities.UserData;
 
 namespace Jellyfin.Server.Implementations.Tests.Item;
 
@@ -26,11 +28,13 @@ public sealed class ItemPersistenceAlternateVersionTests : SqliteDbTestFixture
 {
     private const string PrimaryPath = "/movies/Movie/Movie - 4K.mkv";
     private const string VersionPath = "/movies/Movie/Movie - 1080p.mkv";
+    private const string UserDataKey = "movie-key";
 
     private readonly ItemPersistenceService _service;
     private readonly ILibraryManager? _previousLibraryManager;
     private readonly IServerConfigurationManager? _previousConfigurationManager;
     private readonly IRecordingsManager? _previousRecordingsManager;
+    private readonly Guid _userId = Guid.Parse("11111111-1111-1111-1111-111111111111");
 
     public ItemPersistenceAlternateVersionTests()
     {
@@ -181,6 +185,131 @@ public sealed class ItemPersistenceAlternateVersionTests : SqliteDbTestFixture
         Assert.Null(ctx.BaseItems.First(e => e.Id.Equals(oldPrimaryId)).PrimaryVersionId);
         Assert.Equal(oldPrimaryId, ctx.BaseItems.First(e => e.Id.Equals(promotedId)).PrimaryVersionId);
     }
+
+    [Fact]
+    public void SaveItems_LocalAlternateVersionRemoved_MovesUserDataToPrimary()
+    {
+        var primaryId = Guid.Parse("44444444-4444-4444-4444-444444444444");
+        var versionId = Guid.Parse("55555555-5555-5555-5555-555555555555");
+        SeedUser();
+
+        var primary = CreateMovie(primaryId, PrimaryPath);
+        _service.SaveItems([primary], CancellationToken.None);
+
+        var version = CreateMovie(versionId, VersionPath);
+        version.OwnerId = primaryId;
+        _service.SaveItems([version], CancellationToken.None);
+
+        primary.LocalAlternateVersions = [VersionPath];
+        _service.SaveItems([primary], CancellationToken.None);
+
+        using (var ctx = CreateDbContext())
+        {
+            ctx.UserData.Add(CreateUserData(versionId, new DateTime(2025, 1, 2, 3, 4, 5, DateTimeKind.Utc), playCount: 1, played: true));
+            ctx.SaveChanges();
+        }
+
+        // The file behind the alternate is gone, so the rescan saves the primary without it.
+        primary.LocalAlternateVersions = [];
+        _service.SaveItems([primary], CancellationToken.None);
+
+        using var verify = CreateDbContext();
+        Assert.Empty(verify.BaseItems.Where(e => e.Id.Equals(versionId)));
+
+        var row = Assert.Single(verify.UserData);
+        Assert.Equal(primaryId, row.ItemId);
+        Assert.True(row.Played);
+        Assert.Equal(1, row.PlayCount);
+    }
+
+    [Fact]
+    public void SaveItems_LocalAlternateVersionRemovedWithClashingUserData_KeepsTheBetterRow()
+    {
+        var primaryId = Guid.Parse("66666666-6666-6666-6666-666666666666");
+        var versionId = Guid.Parse("77777777-7777-7777-7777-777777777777");
+        SeedUser();
+
+        var primary = CreateMovie(primaryId, PrimaryPath);
+        _service.SaveItems([primary], CancellationToken.None);
+
+        var version = CreateMovie(versionId, VersionPath);
+        version.OwnerId = primaryId;
+        _service.SaveItems([version], CancellationToken.None);
+
+        primary.LocalAlternateVersions = [VersionPath];
+        _service.SaveItems([primary], CancellationToken.None);
+
+        // Both carry a row for the same user and key; the alternate was played more recently.
+        using (var ctx = CreateDbContext())
+        {
+            ctx.UserData.Add(CreateUserData(primaryId, new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc), playCount: 1, played: true));
+            ctx.UserData.Add(CreateUserData(versionId, new DateTime(2025, 1, 2, 3, 4, 5, DateTimeKind.Utc), playCount: 3, played: true));
+            ctx.SaveChanges();
+        }
+
+        primary.LocalAlternateVersions = [];
+        _service.SaveItems([primary], CancellationToken.None);
+
+        using var verify = CreateDbContext();
+        var row = Assert.Single(verify.UserData);
+        Assert.Equal(primaryId, row.ItemId);
+        Assert.Equal(3, row.PlayCount);
+        Assert.Equal(new DateTime(2025, 1, 2, 3, 4, 5, DateTimeKind.Utc), row.LastPlayedDate);
+    }
+
+    [Fact]
+    public void SaveItems_LocalAlternateVersionRemovedWithUserDataUnderOtherKey_KeepsTheBetterRow()
+    {
+        var primaryId = Guid.Parse("88888888-8888-8888-8888-888888888888");
+        var versionId = Guid.Parse("99999999-9999-9999-9999-999999999999");
+        SeedUser();
+
+        var primary = CreateMovie(primaryId, PrimaryPath);
+        _service.SaveItems([primary], CancellationToken.None);
+
+        var version = CreateMovie(versionId, VersionPath);
+        version.OwnerId = primaryId;
+        _service.SaveItems([version], CancellationToken.None);
+
+        primary.LocalAlternateVersions = [VersionPath];
+        _service.SaveItems([primary], CancellationToken.None);
+
+        // The rows are stored under different keys, as for items without shared provider ids.
+        using (var ctx = CreateDbContext())
+        {
+            ctx.UserData.Add(CreateUserData(primaryId, new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc), playCount: 1, played: true, key: "primary-key"));
+            ctx.UserData.Add(CreateUserData(versionId, new DateTime(2025, 1, 2, 3, 4, 5, DateTimeKind.Utc), playCount: 3, played: true));
+            ctx.SaveChanges();
+        }
+
+        primary.LocalAlternateVersions = [];
+        _service.SaveItems([primary], CancellationToken.None);
+
+        using var verify = CreateDbContext();
+        var row = Assert.Single(verify.UserData);
+        Assert.Equal(primaryId, row.ItemId);
+        Assert.Equal(3, row.PlayCount);
+        Assert.Equal(new DateTime(2025, 1, 2, 3, 4, 5, DateTimeKind.Utc), row.LastPlayedDate);
+    }
+
+    private void SeedUser()
+    {
+        using var ctx = CreateDbContext();
+        ctx.Users.Add(new DbUser("user", "auth-provider", "reset-provider") { Id = _userId });
+        ctx.SaveChanges();
+    }
+
+    private DbUserData CreateUserData(Guid itemId, DateTime lastPlayed, int playCount, bool played, string key = UserDataKey) => new()
+    {
+        ItemId = itemId,
+        Item = null,
+        UserId = _userId,
+        User = null,
+        CustomDataKey = key,
+        LastPlayedDate = lastPlayed,
+        PlayCount = playCount,
+        Played = played
+    };
 
     private static Movie CreateMovie(Guid id, string path) => new()
     {
