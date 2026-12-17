@@ -302,7 +302,7 @@ namespace Jellyfin.LiveTv
 
             var idPrefix = service.GetType().FullName!.GetMD5().ToString("N", CultureInfo.InvariantCulture) + "_";
 
-            info.LiveStreamId = idPrefix + info.Id;
+            info.LiveStreamId = idPrefix + info.Id + StreamIdDelimiter + liveStream.UniqueId;
 
             Normalize(info, service, isVideo);
 
