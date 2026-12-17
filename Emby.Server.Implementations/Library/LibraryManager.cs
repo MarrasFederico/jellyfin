@@ -2617,6 +2617,11 @@ namespace Emby.Server.Implementations.Library
                         _logger.LogWarning(ex, "Cannot fetch image from {ImagePath}. Http status code: {HttpStatus}", img.Path, ex.StatusCode);
                         continue;
                     }
+                    catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
+                    {
+                        _logger.LogWarning(ex, "Cannot fetch image from {ImagePath}. The request timed out", img.Path);
+                        continue;
+                    }
                 }
 
                 if (string.IsNullOrEmpty(image.Path) || !File.Exists(image.Path))
