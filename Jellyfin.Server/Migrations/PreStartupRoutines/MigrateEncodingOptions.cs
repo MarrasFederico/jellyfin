@@ -86,7 +86,7 @@ public class MigrateEncodingOptions : IAsyncMigrationRoutine
         }
 
         var deinterlaceMethod = DeinterlaceMethod.yadif;
-        if (Enum.TryParse<DeinterlaceMethod>(oldConfig.TonemappingRange, true, out var parsedDeinterlaceMethod))
+        if (Enum.TryParse<DeinterlaceMethod>(oldConfig.DeinterlaceMethod, true, out var parsedDeinterlaceMethod))
         {
             deinterlaceMethod = parsedDeinterlaceMethod;
         }
